@@ -86,7 +86,7 @@ input:focus,select:focus,textarea:focus{outline:3px solid #c64b4540;border-color
 <div class="notice hide" id="dataWarning"></div>
 </section>
 <section id="learn" class="hide"><div class="panel">
-<div class="row"><span id="directionLabel" class="badge">Türkisch → Deutsch</span><span class="grow"></span><select id="direction" style="width:auto"><option value="tr-de">Türkisch → Deutsch</option><option value="de-tr">Deutsch → Türkisch</option><option value="random">Zufällig gemischt</option></select><select id="filter" style="width:auto"><option value="due">Fällige + neue</option><option value="all">Alle Wörter</option><option value="weak">Schwierige</option><option value="new">Nur neue</option></select></div>
+<div class="row"><span id="directionLabel" class="badge">Türkisch → Deutsch</span><span class="grow"></span><select id="direction" style="width:auto"><option value="tr-de">Türkisch → Deutsch</option><option value="de-tr">Deutsch → Türkisch</option><option value="random">Zufällig gemischt</option></select><select id="filter" style="width:auto"><option value="due">Fällige + neue</option><option value="all">Alle nicht sicheren (frei üben)</option><option value="weak">Schwierige</option><option value="new">Nur neue</option></select></div>
 <div class="word" id="prompt">Vokabeln werden geladen …</div><div class="answer" id="answer"></div>
 <div class="actions" id="reveal"><button class="btn primary" id="show">Lösung anzeigen</button></div><div class="actions hide" id="rate"><button class="btn" id="again">Nochmal üben</button><button class="btn known" id="right">Gewusst</button></div><div class="actions"><button class="btn secondary" id="next">Nächste Karte</button><button class="btn secondary" id="endSession">Lernsitzung beenden</button></div><p class="muted small" id="session"></p>
 </div></section>
@@ -106,14 +106,16 @@ const $=id=>document.getElementById(id),PROGRESS_KEY="tr-vocab-progress-v1",CUST
 let baseWords=[],customWords=[],words=[],progress={},events=[],current=-1,revealed=false,session=0,lastSession=0,currentDirection="tr-de";
 const today=()=>new Date().toLocaleDateString("sv-SE"),plus=(n)=>{let d=new Date();d.setDate(d.getDate()+n);return d.toLocaleDateString("sv-SE")};
 function p(i){return progress[words[i]?.id]||{box:0,correct:0,wrong:0,due:"",last:"",seen:0}}
-function due(i){return !p(i).due||p(i).due<=today()}
-function status(x){return x.box>=5?"Sicher":x.seen?"In Arbeit":"Neu"}
+const INTERVALS=[0,1,3,14,45,150];
+function dueDate(box,last){if(box>=6||!last)return "";const d=new Date(last+"T12:00:00");d.setDate(d.getDate()+INTERVALS[box]);return d.toLocaleDateString("sv-SE")}
+function due(i){const x=p(i);return x.box<6&&(!x.due||x.due<=today())}
+function status(x){return x.box>=6?"Sicher":"Fach "+(x.box+1)+(x.seen?"":" · neu")}
 function saveLocal(){localStorage.setItem(PROGRESS_KEY,JSON.stringify(progress));localStorage.setItem(CUSTOM_KEY,JSON.stringify(customWords));localStorage.setItem(EVENT_KEY,JSON.stringify(events))}
 function save(){saveLocal();queueSync()}
 const cloud=window.supabase?.createClient("https://gosuithwumgzuraciqcw.supabase.co","sb_publishable_UcvpU-jBtpdiGzevBp-veA_uMNPf9OA");
 let syncBusy=false,syncDirty=false,syncTimer,cloudUser=null;
 const syncStatus=s=>$("syncStatus").textContent=s;
-function snapshot(){return {version:3,progress,customWords,events,direction:$("direction").value}}
+function snapshot(){return {version:4,progress,customWords,events,direction:$("direction").value}}
 // Merge reviews by unique event ID; older reviews use occurrence-aware IDs.
 let legacyBase=[];
 const customId=w=>"custom:"+JSON.stringify([w.tr.trim().toLocaleLowerCase("tr"),w.de.trim().toLocaleLowerCase("de")]);
@@ -121,8 +123,8 @@ function migrate(s){
  const custom=(s.customWords||[]).map(w=>({...w,id:w.id||customId(w)}));
  const source=legacyBase.concat(custom);
  const resolve=k=>/^\d+$/.test(String(k))?source[Number(k)]?.id:k;
- const p={};for(const [k,v] of Object.entries(s.progress||{})){const id=resolve(k);if(id)p[id]=v}
- return {...s,version:3,customWords:custom,progress:p,events:(s.events||[]).map(e=>({...e,wordId:e.wordId||resolve(e.index)})).filter(e=>e.wordId).map(({index,...e})=>e)};
+ const p={};for(const [k,v] of Object.entries(s.progress||{})){const id=resolve(k);if(id){const old=v.schedule===4;const box=old?Math.max(0,Math.min(6,Number(v.box)||0)):(v.box>=5?6:Math.max(0,Number(v.box)||0));p[id]={...v,box,schedule:4,due:dueDate(box,v.last)}}}
+ return {...s,version:4,customWords:custom,progress:p,events:(s.events||[]).map(e=>({...e,wordId:e.wordId||resolve(e.index)})).filter(e=>e.wordId).map(({index,...e})=>e)};
 }
 function mergeStates(remote){
  remote=migrate(remote);
@@ -137,7 +139,7 @@ function mergeStates(remote){
   for(const [i,p] of Object.entries(state.progress)){
    const j=i;
    const prev=merged[j];if(!prev)merged[j]={...p};else{
-    const latest=(p.last||"")>(prev.last||"")?p:prev;
+    const latest=(p.lastAt||p.last||"")>(prev.lastAt||prev.last||"")?p:prev;
     merged[j]={...latest,correct:Math.max(prev.correct||0,p.correct||0),wrong:Math.max(prev.wrong||0,p.wrong||0),seen:Math.max(prev.seen||0,p.seen||0)};
    }
   }
@@ -154,9 +156,9 @@ function mergeStates(remote){
  for(const e of combinedEvents){if(!byIndex.has(e.wordId))byIndex.set(e.wordId,[]);byIndex.get(e.wordId).push(e)}
  for(const [i,es] of byIndex){
   let box=0,correct=0,wrong=0,last="",due="";
-  for(const e of es){last=e.date;if(e.ok){correct++;box=Math.min(5,box+1)}else{wrong++;box=0}const d=new Date(last+"T12:00:00");d.setDate(d.getDate()+[0,1,2,4,7,14][box]);due=d.toLocaleDateString("sv-SE")}
+  let modern=false;for(const e of es){last=e.date;if(e.schedule===4)modern=true;if(e.ok){correct++;box=Math.min(modern?6:5,box+1)}else{wrong++;box=0}if(!modern&&box===5)box=6;due=dueDate(box,last)}
   const p=merged[i]||{};
-  if(correct>=(p.correct||0)&&wrong>=(p.wrong||0))merged[i]={...p,box,correct,wrong,seen:correct+wrong,last,due};
+  if(correct>=(p.correct||0)&&wrong>=(p.wrong||0))merged[i]={...p,box,correct,wrong,seen:correct+wrong,last,due,schedule:4,lastAt:es.at(-1).at||last};
   else merged[i]={...p,correct:Math.max(correct,p.correct||0),wrong:Math.max(wrong,p.wrong||0),seen:Math.max(es.length,p.seen||0)};
  }
  progress=merged;customWords=combined;events=combinedEvents;rebuild();
@@ -207,17 +209,17 @@ window.addEventListener("online",()=>writeRemote());
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)writeRemote()});
 setInterval(()=>{if(!document.hidden)writeRemote()},30000);
 function rebuild(){words=baseWords.concat(customWords)}
-function pool(){let a=words.map((_,i)=>i),f=$("filter").value;if(f==="due")a=a.filter(i=>due(i)||!p(i).seen);if(f==="new")a=a.filter(i=>!p(i).seen);if(f==="weak")a=a.filter(i=>p(i).wrong>p(i).correct||p(i).box<=1);return a.length?a:words.map((_,i)=>i)}
-function next(){if(!words.length)return;let a=pool().filter(i=>i!==current);if(!a.length)a=pool();current=a[Math.floor(Math.random()*a.length)];revealed=false;let dir=$("direction").value==="random"?(Math.random()<.5?"tr-de":"de-tr"): $("direction").value;currentDirection=dir;$("prompt").textContent=dir==="tr-de"?words[current].tr:words[current].de;$("answer").textContent="";$("reveal").classList.remove("hide");$("rate").classList.add("hide");$("directionLabel").textContent=$("direction").value==="random"?"Zufällig gemischt":dir==="tr-de"?"Türkisch → Deutsch":"Deutsch → Türkisch";$("session").textContent=session+" Karten in dieser Sitzung"}
+function pool(){let a=words.map((_,i)=>i).filter(i=>p(i).box<6),f=$("filter").value;if(f==="due")a=a.filter(due);if(f==="new")a=a.filter(i=>!p(i).seen&&due(i));if(f==="weak")a=a.filter(i=>due(i)&&p(i).seen&&(p(i).wrong>p(i).correct||p(i).box<=1));return a}
+function next(){if(!words.length)return;let a=pool().filter(i=>i!==current);if(!a.length)a=pool();if(!a.length){current=-1;revealed=false;$("prompt").textContent="Keine passenden Vokabeln fällig.";$("answer").textContent="";$("reveal").classList.add("hide");$("rate").classList.add("hide");$("session").textContent=session+" Karten in dieser Sitzung";return}current=a[Math.floor(Math.random()*a.length)];revealed=false;let dir=$("direction").value==="random"?(Math.random()<.5?"tr-de":"de-tr"): $("direction").value;currentDirection=dir;$("prompt").textContent=dir==="tr-de"?words[current].tr:words[current].de;$("answer").textContent="";$("reveal").classList.remove("hide");$("rate").classList.add("hide");$("directionLabel").textContent=$("direction").value==="random"?"Zufällig gemischt":dir==="tr-de"?"Türkisch → Deutsch":"Deutsch → Türkisch";$("session").textContent=session+" Karten in dieser Sitzung"}
 function show(){if(current<0)return;$("answer").textContent=currentDirection==="tr-de"?words[current].de:words[current].tr;revealed=true;$("reveal").classList.add("hide");$("rate").classList.remove("hide")}
-function rate(ok){if(!revealed||current<0)return;let x=p(current);x.seen++;x.last=today();if(ok){x.correct++;x.box=Math.min(5,x.box+1);x.due=plus([0,1,2,4,7,14][x.box])}else{x.wrong++;x.box=0;x.due=today()}progress[words[current].id]=x;events.push({id:crypto.randomUUID(),at:new Date().toISOString(),date:today(),ok:!!ok,wordId:words[current].id});save();session++;render();next()}
+function rate(ok){if(!revealed||current<0)return;let x=p(current);x.seen++;x.last=today();if(ok){x.correct++;x.box=Math.min(6,x.box+1);x.due=dueDate(x.box,x.last)}else{x.wrong++;x.box=0;x.due=today()}x.schedule=4;x.lastAt=new Date().toISOString();progress[words[current].id]=x;events.push({id:crypto.randomUUID(),at:x.lastAt,date:today(),ok:!!ok,wordId:words[current].id,schedule:4});save();session++;render();next()}
 function streak(){let days=new Set(events.map(e=>e.date)),n=0,d=new Date();if(!days.has(today()))d.setDate(d.getDate()-1);while(days.has(d.toLocaleDateString("sv-SE"))){n++;d.setDate(d.getDate()-1)}return n}
-function render(){let vals=words.map((_,i)=>p(i)),known=vals.filter(x=>x.box>=5).length,correct=vals.reduce((a,x)=>a+x.correct,0),wrong=vals.reduce((a,x)=>a+x.wrong,0),reviews=correct+wrong,t=events.filter(e=>e.date===today()).length,dueCount=words.filter((_,i)=>due(i)).length;$("total").textContent=words.length.toLocaleString("de-DE");$("today").textContent=t;$("due").textContent=dueCount;$("streak").textContent=streak()+" Tage";$("homeSummary").textContent=known+" von "+words.length+" Wörtern sind sicher gelernt · "+reviews+" Bewertungen insgesamt.";$("reviews").textContent=reviews;$("correct").textContent=correct;$("accuracy").textContent=(reviews?Math.round(correct/reviews*100):0)+"%";$("mastery").textContent=(words.length?Math.round(known/words.length*100):0)+"%";$("goalProgress").textContent=t+" von 20 Karten heute geschafft.";renderStages(vals);renderWeek();renderHardest();renderWords()}
-function renderStages(vals){let labels=["Neu","Stufe 1","Stufe 2","Stufe 3","Stufe 4","Sicher"];let nums=[0,1,2,3,4,5].map(b=>vals.filter(x=>x.box===b).length),max=Math.max(1,...nums);$("stages").innerHTML=nums.map((n,i)=>'<div class="barrow"><span>'+labels[i]+'</span><div class="bar"><i style="width:'+(n/max*100)+'%"></i></div><b>'+n+'</b></div>').join("")}
+function render(){let vals=words.map((_,i)=>p(i)),known=vals.filter(x=>x.box>=6).length,correct=vals.reduce((a,x)=>a+x.correct,0),wrong=vals.reduce((a,x)=>a+x.wrong,0),reviews=correct+wrong,t=events.filter(e=>e.date===today()).length,dueCount=words.filter((_,i)=>due(i)).length;$("total").textContent=words.length.toLocaleString("de-DE");$("today").textContent=t;$("due").textContent=dueCount;$("streak").textContent=streak()+" Tage";$("homeSummary").textContent=known+" von "+words.length+" Wörtern sind sicher gelernt · "+reviews+" Bewertungen insgesamt.";$("reviews").textContent=reviews;$("correct").textContent=correct;$("accuracy").textContent=(reviews?Math.round(correct/reviews*100):0)+"%";$("mastery").textContent=(words.length?Math.round(known/words.length*100):0)+"%";$("goalProgress").textContent=t+" von 20 Karten heute geschafft.";renderStages(vals);renderWeek();renderHardest();renderWords()}
+function renderStages(vals){let labels=["Fach 1 · sofort","Fach 2 · 1 Tag","Fach 3 · 3 Tage","Fach 4 · 14 Tage","Fach 5 · 45 Tage","Fach 6 · 150 Tage","Sicher"];let nums=[0,1,2,3,4,5,6].map(b=>vals.filter(x=>x.box===b).length),max=Math.max(1,...nums);$("stages").innerHTML=nums.map((n,i)=>'<div class="barrow"><span>'+labels[i]+'</span><div class="bar"><i style="width:'+(n/max*100)+'%"></i></div><b>'+n+'</b></div>').join("")}
 function renderWeek(){let days=[];for(let n=6;n>=0;n--){let d=new Date();d.setDate(d.getDate()-n);let key=d.toLocaleDateString("sv-SE");days.push({key,label:d.toLocaleDateString("de-DE",{weekday:"short"}),n:events.filter(e=>e.date===key).length})}let max=Math.max(1,...days.map(x=>x.n));$("week").innerHTML=days.map(x=>'<div class="daybar"><i style="height:'+(x.n/max*100)+'%"></i></div>').join("");$("weekLabels").innerHTML=days.map(x=>'<span class="daylabel">'+x.label+'<br>'+x.n+'</span>').join("")}
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function renderHardest(){let arr=words.map((w,i)=>({w,x:p(i)})).filter(o=>o.x.wrong>0).sort((a,b)=>(b.x.wrong-b.x.correct)-(a.x.wrong-a.x.correct)).slice(0,10);$("hardest").innerHTML=arr.length?arr.map(o=>'<tr><td>'+esc(o.w.tr)+'</td><td>'+esc(o.w.de)+'</td><td>'+o.x.wrong+'</td><td>'+o.x.correct+'</td></tr>').join(""):'<tr><td colspan="4" class="muted">Noch keine Fehler gespeichert – lerne ein paar Karten.</td></tr>'}
-function renderWords(){if(!words.length)return;let q=$("search").value.toLocaleLowerCase("de"),f=$("wordFilter").value,arr=[];words.forEach((w,i)=>{let x=p(i),s=status(x);if(q&&!w.tr.toLocaleLowerCase().includes(q)&&!w.de.toLocaleLowerCase().includes(q))return;if(f==="new"&&x.seen)return;if(f==="learning"&&(!x.seen||x.box>=5))return;if(f==="known"&&x.box<5)return;arr.push("<tr><td>"+esc(w.tr)+"</td><td>"+esc(w.de)+"</td><td>"+s+"</td></tr>")});$("rows").innerHTML=arr.join("");$("count").textContent=arr.length+" Treffer"}
+function renderWords(){if(!words.length)return;let q=$("search").value.toLocaleLowerCase("de"),f=$("wordFilter").value,arr=[];words.forEach((w,i)=>{let x=p(i),s=status(x);if(q&&!w.tr.toLocaleLowerCase().includes(q)&&!w.de.toLocaleLowerCase().includes(q))return;if(f==="new"&&x.seen)return;if(f==="learning"&&(!x.seen||x.box>=6))return;if(f==="known"&&x.box<6)return;arr.push("<tr><td>"+esc(w.tr)+"</td><td>"+esc(w.de)+"</td><td>"+s+"</td></tr>")});$("rows").innerHTML=arr.join("");$("count").textContent=arr.length+" Treffer"}
 function endSession(){lastSession=session;current=-1;revealed=false;tab("home");render();$("homeSummary").textContent+=" · Letzte Sitzung: "+lastSession+" Karten."}
 function tab(name){["home","learn","words","add","stats"].forEach(x=>$(x).classList.toggle("hide",x!==name));document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===name));if(name==="words")renderWords();if(name==="stats")render()}
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>tab(b.dataset.tab));$("start").onclick=()=>{session=0;tab("learn");next()};$("next").onclick=next;$("endSession").onclick=endSession;$("show").onclick=show;$("right").onclick=()=>rate(true);$("again").onclick=()=>rate(false);$("direction").value=localStorage.getItem(DIRECTION_KEY)||"tr-de";$("direction").onchange=()=>{localStorage.setItem(DIRECTION_KEY,$("direction").value);queueSync();next()};$("filter").onchange=next;$("search").oninput=renderWords;$("wordFilter").onchange=renderWords;
